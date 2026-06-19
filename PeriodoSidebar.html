@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <style>
+      body { 
+        font-family: 'Roboto', Arial, sans-serif; 
+        margin: 15px; 
+        background-color: #f8f9fa;
+        color: #202124;
+      }
+      h2 {
+        color: #1a73e8; /* Google Blue */
+        font-weight: 500;
+        margin-bottom: 10px;
+        font-size: 18px;
+      }
+      p {
+        font-size: 13px; 
+        color: #5f6368;
+        margin-bottom: 15px;
+      }
+      label {
+        display: block;
+        font-size: 14px;
+        font-weight: 500;
+        margin-bottom: 5px;
+        color: #3c4043;
+      }
+      select { 
+        width: 100%; 
+        padding: 10px; 
+        margin-bottom: 20px; 
+        box-sizing: border-box; 
+        border: 1px solid #dadce0;
+        border-radius: 4px;
+        font-size: 14px;
+        background-color: #fff;
+      }
+      select:focus {
+        border-color: #1a73e8;
+        outline: none;
+        box-shadow: 0 0 0 2px rgba(26,115,232,.2);
+      }
+      button { 
+        padding: 10px 18px; 
+        background-color: #1a73e8; /* Google Blue */
+        color: white; 
+        border: none; 
+        cursor: pointer; 
+        width: 100%; 
+        font-size: 14px;
+        font-weight: 500;
+        border-radius: 4px;
+        transition: background-color 0.2s ease-in-out, box-shadow 0.2s ease-in-out;
+      }
+      button:hover:not(:disabled) { 
+        background-color: #185abc; /* Darker Google Blue */
+        box-shadow: 0 1px 3px 1px rgba(60,64,67,.15);
+      }
+      button:disabled {
+        background-color: #f1f3f4;
+        color: #9aa0a6;
+        cursor: not-allowed; 
+      }
+      .message-area {
+        margin-top: 15px;
+        padding: 12px;
+        border-radius: 4px;
+        font-size: 13px;
+        display: none; /* Oculto por defecto */
+        text-align: center;
+      }
+      .loading-message { 
+        background-color: #e8f0fe; /* Light Google Blue */
+        color: #1967d2; 
+        border: 1px solid #d2e3fc;
+      }
+      .error-message { 
+        background-color: #fce8e6; /* Light Google Red */
+        color: #c5221f; 
+        border: 1px solid #fcc9c4;
+      }
+      .success-message { 
+        background-color: #e6f4ea; /* Light Google Green */
+        color: #188038; 
+        border: 1px solid #ccebcc;
+      }
+      .warning-message { 
+        background-color: #feefc3; /* Light Google Yellow */
+        color: #755000; 
+        border: 1px solid #fce095;
+      }
+    </style>
+  </head>
+  <body>
+    <h2>Generar Registro Fotográfico</h2>
+    <p>Selecciona la carpeta de periodo que deseas procesar para crear la presentación.</p>
+
+    <label for="periodFolderSelect">Periodo:</label>
+    <select id="periodFolderSelect">
+      <option value="">Cargando periodos...</option>
+    </select>
+    
+    <button id="generateButton" onclick="processPeriod()" disabled>Generar Presentación</button>
+
+    <div id="messageArea" class="message-area"></div>
+
+    <script>
+      /**
+       * Se ejecuta cuando el contenido de la barra lateral ha sido cargado.
+       * Llama a la función del servidor para obtener la lista de carpetas de periodo.
+       */
+      document.addEventListener('DOMContentLoaded', function() {
+        showMessage('Cargando lista de periodos disponibles...', 'loading');
+        google.script.run
+          .withSuccessHandler(populatePeriodFolders)
+          .withFailureHandler(showErrorLoadingFolders)
+          .getPeriodFolders();
+      });
+
+      /**
+       * Rellena el <select> con las carpetas de periodo obtenidas del servidor.
+       * @param {Array<Object>} folders Array de objetos, cada uno con 'id' y 'name' de la carpeta.
+       */
+      function populatePeriodFolders(folders) {
+        const select = document.getElementById('periodFolderSelect');
+        select.innerHTML = ''; // Limpiar opciones previas ("Cargando...")
+
+        if (!folders || folders.length === 0) {
+          const option = document.createElement('option');
+          option.value = "";
+          option.textContent = "-- No hay periodos disponibles --";
+          select.appendChild(option);
+          select.disabled = true;
+          document.getElementById('generateButton').disabled = true;
+          showMessage('No se encontraron carpetas de periodo elegibles en Google Drive.', 'warning');
+        } else {
+          const defaultOption = document.createElement('option');
+          defaultOption.value = "";
+          defaultOption.textContent = "-- Selecciona un periodo --";
+          select.appendChild(defaultOption);
+
+          folders.forEach(folder => {
+            const option = document.createElement('option');
+            option.value = folder.id; 
+            option.textContent = folder.name;
+            select.appendChild(option);
+          });
+          select.disabled = false;
+          clearMessage(); // Limpiar mensaje de "cargando"
+        }
+
+        select.addEventListener('change', function() {
+          const generateButton = document.getElementById('generateButton');
+          if (this.value) {
+            generateButton.disabled = false;
+            clearMessage();
+          } else {
+            generateButton.disabled = true;
+          }
+        });
+      }
+
+      /**
+       * Muestra un mensaje de error si falla la carga inicial de carpetas de periodo.
+       * @param {Error} error Objeto de error devuelto por el servidor.
+       */
+      function showErrorLoadingFolders(error) {
+        const select = document.getElementById('periodFolderSelect');
+        select.innerHTML = '<option value="">Error al cargar</option>';
+        select.disabled = true;
+        document.getElementById('generateButton').disabled = true;
+        showMessage('Error al cargar la lista de periodos: ' + error.message, 'error');
+        console.error('Error al llamar a getPeriodFolders:', error);
+      }
+
+      /**
+       * Se llama al hacer clic en el botón "Generar Presentación".
+       */
+      function processPeriod() {
+        const select = document.getElementById('periodFolderSelect');
+        const selectedFolderId = select.value;
+        const selectedFolderName = select.options[select.selectedIndex].text;
+        const generateButton = document.getElementById('generateButton');
+
+        if (selectedFolderId) {
+          generateButton.disabled = true;
+          generateButton.textContent = 'Generando...';
+          showMessage('Iniciando generación. Esto puede tardar varios minutos dependiendo de la cantidad de fotos...', 'loading');
+
+          google.script.run
+            .withSuccessHandler(showSuccessMessage)
+            .withFailureHandler(showErrorMessage)
+            .processSelectedPeriod(selectedFolderId, selectedFolderName);
+        } else {
+          showMessage('Por favor, selecciona una carpeta de periodo antes de generar.', 'warning');
+        }
+      }
+
+      /**
+       * Muestra un mensaje de éxito después de que la presentación se genera correctamente.
+       * @param {string} msg Mensaje de éxito devuelto por el servidor.
+       */
+      function showSuccessMessage(msg) {
+        const generateButton = document.getElementById('generateButton');
+        showMessage(msg, 'success');
+        generateButton.disabled = true; 
+        generateButton.textContent = 'Generar Presentación';
+        document.getElementById('periodFolderSelect').value = ""; // Resetear selección
+        
+        // Opcional: cerrar la barra lateral automáticamente después del éxito.
+        setTimeout(function() { google.script.host.close(); }, 4000); // Cierra después de 4 segundos
+      }
+
+      /**
+       * Muestra un mensaje de error si falla la generación de la presentación.
+       * @param {Error} error Objeto de error devuelto por el servidor.
+       */
+      function showErrorMessage(error) {
+        const generateButton = document.getElementById('generateButton');
+        showMessage('Error durante la generación: ' + error.message, 'error');
+        console.error('Error en processSelectedPeriod:', error); // Log completo
+        generateButton.disabled = false;
+        generateButton.textContent = 'Generar Presentación';
+      }
+      
+      /**
+       * Función auxiliar para mostrar mensajes en el área designada.
+       * @param {string} text El texto del mensaje.
+       * @param {string} type El tipo de mensaje ('loading', 'success', 'error', 'warning').
+       */
+      function showMessage(text, type) {
+        const messageArea = document.getElementById('messageArea');
+        messageArea.textContent = text;
+        messageArea.className = 'message-area ' + type + '-message';
+        messageArea.style.display = 'block';
+      }
+
+      /**
+       * Limpia cualquier mensaje del área de mensajes.
+       */
+      function clearMessage() {
+        const messageArea = document.getElementById('messageArea');
+        messageArea.textContent = '';
+        messageArea.style.display = 'none';
+      }
+    </script>
+  </body>
+</html>

@@ -1,0 +1,549 @@
+
+  @fileoverview Automatiza la generación de un registro fotográfico en Google Slides.
+  @version 26.8 (Ajuste Pie de Foto y Debug)
+  @description Se elimina la fecha del pie de foto y se añaden logs de diagnóstico
+  para el mapa de abreviaturas.
+ 
+
+ =============================================================
+ SECCIÓN DE CONFIGURACIÓN GLOBAL
+ =============================================================
+const ID_CARPETA_PRINCIPAL = '1E_OesBTZrjXOVzLZciCcA5Sd2Bcanz8a';
+const NOMBRE_CARPETA_DESTINO = '0. Presentaciones';
+const NOMBRE_ARCHIVO_TEXTO_PORTADA = 'TEXTO TITULO PORTADA.gdoc';
+const NOMBRE_ARCHIVO_TEXTO_CONTRATO = 'TEXTO TITULO CONTRATO.gdoc';
+const NOMBRE_ARCHIVO_FOTO_CONTRATO = 'FOTO TITULO CONTRATO';
+
+ --- Configuración para la hoja de ordenamiento ---
+const ID_SHEET_ORDENAMIENTO = '1x8Kof-2Syqxoar8kmqoqnSRdFG3gi28tWjQrtizT1c4';
+const NOMBRE_HOJA_ORDENAMIENTO = 'ORDEN';
+const NOMBRE_HOJA_DIAGNOSTICO = 'Diagnóstico';
+
+ --- (INICIO) EDITA TUS ABREVIATURAS AQUÍ ---
+ Reemplaza las abreviaturas de los frentes por sus nombres completos en el pie de foto.
+ La clave principal debe coincidir (después de normalizar) con el nombre de la carpeta del contrato.
+ La clave interna debe coincidir EXACTAMENTE con la abreviatura usada en el nombre del archivo (ej. 'VarSA').
+const MAPA_ABREVIATURAS_POR_CONTRATO = {
+  'PROVIAS S.A.S.' {
+    'VarSA' 'Variante San Andrés de Cuerquia (VarSA)',
+    'VLLS' 'Vía Llanos de Cuivá - San José de la Montaña (VLLS)',
+    'VSS' 'Vía San José de la Montaña - San Andrés de Cuerquia (VSS)',
+    'VPVP' 'Vía Puerto Valdivia - Presa (VPVP)',
+    'VPB' 'Vía Presa - Bombillo (VPB)',
+    'VIPHI' 'Vías industriales (VIPHI)',
+    'VVP' 'Vía Valle de Toledo - Presa (VVP)',
+     Agrega aquí los otros frentes para este contrato
+  },
+  'Nombre de Otro Contrato Si Aplica' {
+    'OTR' 'Otro Frente Largo'
+  }
+};
+ --- (FIN) EDITA TUS ABREVIATURAS AQUÍ ---
+
+ --- Marcadores de Texto en la Plantilla de Slides ---
+const MARCADOR_TEXTO_PORTADA = '{{texto_portada}}';
+const MARCADOR_NOMBRE_CONTRATO_TITULO = '{{nombre_contrato}}';
+const MARCADOR_TEXTO_CONTRATO = '{{texto_contrato}}';
+const MARCADOR_TITULO_DIAPOSITIVA_CONTRATO = '{{titulo_diapositiva_contrato}}';
+const MARCADOR_PIE_FOTO_ARCHIVO = '{{pie_foto_archivo}}';
+
+ --- Índices de las Diapositivas Base en la Plantilla ---
+const INDICE_SLIDE_PORTADA = 0;
+const INDICE_SLIDE_TITULO_CONTRATO = 1;
+const INDICE_SLIDE_FOTO_FRENTE = 2;
+
+ --- Constantes de Formato y Posicionamiento ---
+const CM_TO_POINTS = 28.3465;
+const ANCHO_EXACTO_FOTO_CONTRATO_CM = 24.06;
+const ALTO_EXACTO_FOTO_CONTRATO_CM = 15.5;
+const AREA_FOTO_FRENTE = { left 65, top 70, width 600, height 400 };
+
+ =============================================================
+ SECCIÓN DE INTERFAZ DE USUARIO (UI)
+ =============================================================
+function onOpen() {
+  SlidesApp.getUi()
+    .createMenu('📸 Registro Fotos')
+    .addItem('Generar Registro (Seleccionar Periodo)', 'showPeriodSelectionDialog')
+    .addSeparator()
+    .addItem('Ejecutar Diagnóstico de Nombres', 'runDiagnostics')
+    .addToUi();
+}
+
+function showPeriodSelectionDialog() {
+  const htmlOutput = HtmlService.createHtmlOutputFromFile('PeriodoSidebar')
+    .setTitle('Seleccionar Periodo')
+    .setWidth(320);
+  SlidesApp.getUi().showSidebar(htmlOutput);
+}
+
+function getPeriodFolders() {
+  Logger.log('getPeriodFolders Iniciando búsqueda de carpetas de periodo.');
+  try {
+    const principalFolder = DriveApp.getFolderById(ID_CARPETA_PRINCIPAL);
+    const subFolders = principalFolder.getFolders();
+    const carpetasExcluirNombres = [NOMBRE_CARPETA_DESTINO];
+    const periodFolders = [];
+    while (subFolders.hasNext()) {
+      const folder = subFolders.next();
+      const folderName = folder.getName();
+      if (!carpetasExcluirNombres.includes(folderName)) {
+        periodFolders.push({ name folderName, id folder.getId() });
+      }
+    }
+    periodFolders.sort((a, b) = a.name.localeCompare(b.name));
+    return periodFolders;
+  } catch (e) {
+    Logger.log(`getPeriodFolders ERROR GRAVE - ${e.name} ${e.message}. Pila ${e.stack}`);
+    throw new Error(`Se produjo un error en el servidor de Google al leer Drive. Intenta de nuevo. (Detalles ${e.message})`);
+  }
+}
+
+ =============================================================
+ SECCIÓN DE PROCESAMIENTO PRINCIPAL
+ =============================================================
+function processSelectedPeriod(idCarpetaPeriodo, nombreCarpetaPeriodo) {
+  Logger.log(`processSelectedPeriod Iniciando para periodo ${nombreCarpetaPeriodo}`);
+  let presentacionFinal = null;
+  let idArchivoPresentacionFinal = null;
+
+  try {
+    const datosOrdenamiento = obtenerDatosDeOrdenamiento();
+    const presentacionPlantillaOriginal = SlidesApp.getActivePresentation();
+    const idPlantillaOriginal = presentacionPlantillaOriginal.getId();
+    const diapositivasPlantillaBaseOriginal = presentacionPlantillaOriginal.getSlides();
+    if (diapositivasPlantillaBaseOriginal.length  3) throw new Error(La plantilla original debe tener al menos 3 diapositivas base.);
+
+    const carpetaPrincipal = DriveApp.getFolderById(ID_CARPETA_PRINCIPAL);
+    const carpetaDestino = carpetaPrincipal.getFoldersByName(NOMBRE_CARPETA_DESTINO).next();
+    const carpetaPeriodoSeleccionado = DriveApp.getFolderById(idCarpetaPeriodo);
+    const nombreNuevaPresentacion = `Registro fotográfico ${nombreCarpetaPeriodo} - ${Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HHmmss')}`;
+
+    const archivoCopiaEnDrive = DriveApp.getFileById(idPlantillaOriginal).makeCopy(nombreNuevaPresentacion, carpetaDestino);
+    idArchivoPresentacionFinal = archivoCopiaEnDrive.getId();
+    presentacionFinal = SlidesApp.openById(idArchivoPresentacionFinal);
+    if (!presentacionFinal) throw new Error(`No se pudo abrir la copia de la presentación.`);
+    
+    const pageWidth = presentacionFinal.getPageWidth();
+    const pageHeight = presentacionFinal.getPageHeight();
+    let indiceInsercionActual = 0;
+
+     --- PORTADA ---
+    const diapositivaBasePortada = diapositivasPlantillaBaseOriginal[INDICE_SLIDE_PORTADA];
+    const diapositivaPortadaEnFinal = presentacionFinal.insertSlide(indiceInsercionActual, diapositivaBasePortada, SlidesApp.SlideLinkingMode.NOT_LINKED);
+    const textoBasePortada = leerContenidoDocDesdeCarpeta(carpetaPrincipal, NOMBRE_ARCHIVO_TEXTO_PORTADA);
+    reemplazarTextoEnSlide(diapositivaPortadaEnFinal, MARCADOR_TEXTO_PORTADA, `${textoBasePortada}${textoBasePortada  'nn'  ''}${nombreCarpetaPeriodo}`);
+    indiceInsercionActual++;
+
+     --- CONTRATOS ---
+    const carpetasContratosEnDrive = carpetaPeriodoSeleccionado.getFolders();
+    const carpetasContratosOrdenadas = ordenarCarpetasContratos(carpetasContratosEnDrive, datosOrdenamiento.ordenContratos);
+
+    for (const carpetaContrato of carpetasContratosOrdenadas) {
+      const nombreContrato = carpetaContrato.getName();
+      Logger.log(`---- Contrato (Ordenado) ${nombreContrato} ----`);
+      
+      const diapositivaBaseTituloContrato = diapositivasPlantillaBaseOriginal[INDICE_SLIDE_TITULO_CONTRATO];
+      const diapositivaTituloContratoEnFinal = presentacionFinal.insertSlide(indiceInsercionActual, diapositivaBaseTituloContrato, SlidesApp.SlideLinkingMode.NOT_LINKED);
+      
+      const textoContrato = leerContenidoDocDesdeCarpeta(carpetaContrato, NOMBRE_ARCHIVO_TEXTO_CONTRATO);
+      const blobFotoContrato = buscarArchivoImagen(carpetaContrato, NOMBRE_ARCHIVO_FOTO_CONTRATO).getBlob();
+      
+      reemplazarTextoEnSlide(diapositivaTituloContratoEnFinal, MARCADOR_NOMBRE_CONTRATO_TITULO, nombreContrato);
+      reemplazarTextoEnSlide(diapositivaTituloContratoEnFinal, MARCADOR_TEXTO_CONTRATO, textoContrato);
+      
+      if (blobFotoContrato) {
+        formatearFotoContrato(diapositivaTituloContratoEnFinal, blobFotoContrato, {width pageWidth, height pageHeight});
+      }
+      indiceInsercionActual++;
+
+       --- FRENTES Y FOTOS ---
+      const fotosPorFrente = agruparFotosPorFrente(carpetaContrato);
+      const frentesOrdenados = ordenarFrentes(fotosPorFrente, datosOrdenamiento.ordenFrentes[normalizarTexto(nombreContrato)]  []);
+
+      for (const nombreFrente of frentesOrdenados) {
+        const fotosDelFrente = fotosPorFrente.get(nombreFrente);
+        
+         --- AQUÍ OCURRE EL ORDENAMIENTO POR FECHA ---
+         La fecha se extrae con parsearNombreArchivo y se usa para ordenar.
+         Esto sigue funcionando igual, aunque no mostremos la fecha en el pie de foto.
+        fotosDelFrente.sort((a, b) = {
+          const infoA = parsearNombreArchivo(a.getName());
+          const infoB = parsearNombreArchivo(b.getName());
+          if (infoA.fecha && infoB.fecha) {
+            const dateComparison = infoA.fecha.getTime() - infoB.fecha.getTime();
+            if (dateComparison !== 0) return dateComparison;
+          }
+          return a.getName().localeCompare(b.getName());
+        });
+         --- FIN DEL ORDENAMIENTO ---
+
+        for (const archivoFotoFrente of fotosDelFrente) {
+          const blobFotoFrente = archivoFotoFrente.getBlob();
+          if (!blobFotoFrente) continue;
+          
+          const diapositivaBaseFotoFrente = diapositivasPlantillaBaseOriginal[INDICE_SLIDE_FOTO_FRENTE];
+          const diapositivaFotoFrenteEnFinal = presentacionFinal.insertSlide(indiceInsercionActual, diapositivaBaseFotoFrente, SlidesApp.SlideLinkingMode.NOT_LINKED);
+          
+          reemplazarTextoEnSlide(diapositivaFotoFrenteEnFinal, MARCADOR_TITULO_DIAPOSITIVA_CONTRATO, nombreContrato);
+          
+           Se pasa (nombreContrato) a la función para que pueda usar el mapa de abreviaturas
+          reemplazarTextoEnSlide(diapositivaFotoFrenteEnFinal, MARCADOR_PIE_FOTO_ARCHIVO, formatearPieDeFoto(archivoFotoFrente.getName(), nombreContrato));
+
+          formatearFotoFrente_IntentarPosicionar(diapositivaFotoFrenteEnFinal, blobFotoFrente, AREA_FOTO_FRENTE);
+          indiceInsercionActual++;
+        }
+      }
+    }
+    
+     --- LIMPIEZA FINAL ---
+    for (let i = 0; i  3; i++) {
+      presentacionFinal.getSlides()[indiceInsercionActual].remove();
+    }
+    presentacionFinal.saveAndClose();
+    Logger.log(`Proceso completado para ${nombreNuevaPresentacion}.`);
+    return `¡Éxito! La presentación ${nombreNuevaPresentacion} ha sido generada.`;
+
+  } catch (e) {
+    Logger.log(`ERROR GRAVE ${e.message} nStack ${e.stack}`);
+    if (idArchivoPresentacionFinal) {
+      try { DriveApp.getFileById(idArchivoPresentacionFinal).setTrashed(true); } catch (e2) {}
+    }
+    throw new Error(`Error en la generación ${e.message}`);
+  }
+}
+
+
+ =============================================================
+ SECCIÓN DE DIAGNÓSTICO (VERSIÓN MEJORADA)
+ =============================================================
+function runDiagnostics() {
+  const ui = SlidesApp.getUi();
+  const response = ui.prompt('Diagnóstico de Nombres', 'Pega aquí el ID de la carpeta del PERIODO que quieres analizar', ui.ButtonSet.OK_CANCEL);
+
+  if (response.getSelectedButton() !== ui.Button.OK  !response.getResponseText()) {
+    return;
+  }
+  const idCarpetaPeriodo = response.getResponseText().trim();
+  
+  try {
+    const carpetaPeriodo = DriveApp.getFolderById(idCarpetaPeriodo);
+    const nombrePeriodo = carpetaPeriodo.getName();
+    ui.alert(`Iniciando diagnóstico para el periodo ${nombrePeriodo}. Esto puede tardar unos segundos...`);
+
+    const datosOrdenamiento = obtenerDatosDeOrdenamiento();
+    const spreadsheet = SpreadsheetApp.openById(ID_SHEET_ORDENAMIENTO);
+    let diagSheet = spreadsheet.getSheetByName(NOMBRE_HOJA_DIAGNOSTICO);
+    if (diagSheet) {
+      diagSheet.clear();
+    } else {
+      diagSheet = spreadsheet.insertSheet(NOMBRE_HOJA_DIAGNOSTICO);
+    }
+
+    const headers = ['CONTRATO', 'FRENTE LEÍDO DESDE EL ARCHIVO (NORMALIZADO)', 'FRENTE LEÍDO DESDE EL SHEET (NORMALIZADO)', '¿COINCIDEN'];
+    diagSheet.getRange('A1D1').setValues([headers]).setFontWeight('bold').setHorizontalAlignment('center');
+
+    const carpetasContratos = carpetaPeriodo.getFolders();
+    while (carpetasContratos.hasNext()) {
+      const carpetaContrato = carpetasContratos.next();
+      const nombreContrato = carpetaContrato.getName();
+      const nombreContratoNormalizado = normalizarTexto(nombreContrato);
+
+       --- NUEVA VERIFICACIÓN ---
+      const ordenContratoExiste = nombreContratoNormalizado in datosOrdenamiento.ordenFrentes;
+      if (!ordenContratoExiste) {
+        const row = [nombreContrato, 'NA', 'ADVERTENCIA Este nombre de contrato no se encontró en la fila de encabezados de la hoja ORDEN.', 'NO'];
+        const range = diagSheet.appendRow(row).getRange(diagSheet.getLastRow(), 1, 1, 4);
+        range.setBackground('#f4cccc');  Resaltar en rojo claro
+        continue;
+      }
+      
+      const frentesDesdeArchivos = Array.from(agruparFotosPorFrente(carpetaContrato).keys());
+      const frentesDesdeSheet = datosOrdenamiento.ordenFrentes[nombreContratoNormalizado]  [];
+      
+      const todosLosFrentes = Array.from(new Set([...frentesDesdeArchivos, ...frentesDesdeSheet]));
+
+      if (todosLosFrentes.length === 0) {
+         diagSheet.appendRow([nombreContrato, '--- No se encontraron frentes ---', '---', '---']);
+      }
+
+      for (const frente of todosLosFrentes) {
+        const enArchivos = frentesDesdeArchivos.includes(frente);
+        const enSheet = frentesDesdeSheet.includes(frente);
+        const textoArchivo = enArchivos  frente  'NO ENCONTRADO EN ARCHIVOS';
+        const textoSheet = enSheet  frente  'NO LISTADO EN SHEET';
+        const coinciden = enArchivos && enSheet;
+        const row = [nombreContrato, textoArchivo, textoSheet, coinciden  'SÍ'  'NO'];
+        const range = diagSheet.appendRow(row).getRange(diagSheet.getLastRow(), 1, 1, 4);
+        if (!coinciden) {
+          range.setBackground('#fff2cc');  Resaltar en amarillo claro
+        }
+      }
+    }
+    diagSheet.autoResizeColumns(1, 4);
+    ui.alert(`¡Diagnóstico completo! Revisa la hoja ${NOMBRE_HOJA_DIAGNOSTICO} en tu Google Sheet de ordenamiento.`);
+
+  } catch (e) {
+    Logger.log(`Error en runDiagnostics ${e.message}`);
+    ui.alert(`Ocurrió un error ${e.message}. Revisa que el ID de la carpeta sea correcto y que tengas los permisos necesarios.`);
+  }
+}
+
+ =============================================================
+ SECCIÓN DE FUNCIONES AUXILIARES
+ =============================================================
+
+function normalizarTexto(text) {
+  if (!text) return '';
+  return text
+    .normalize('NFC')
+    .trim()
+    .replace(s+g, ' ');
+}
+
+function formatearFotoContrato(slide, imageBlob, pageDimensions) {
+  if (!slide  !imageBlob) return;
+  try {
+    const img = slide.insertImage(imageBlob);
+    Utilities.sleep(300);
+    const finalWidth = ANCHO_EXACTO_FOTO_CONTRATO_CM  CM_TO_POINTS;
+    const finalHeight = ALTO_EXACTO_FOTO_CONTRATO_CM  CM_TO_POINTS;
+    img.setWidth(finalWidth).setHeight(finalHeight);
+    img.setLeft((pageDimensions.width - finalWidth)  2);
+    img.setTop((pageDimensions.height - finalHeight)  2);
+    img.sendToBack();
+  } catch (e) {
+    Logger.log(`Error en formatearFotoContrato ${e.message}`);
+  }
+}
+
+function reemplazarTextoEnSlide(slide, marcador, textoReemplazo) {
+  if (!slide  !marcador) return;
+  const r = (textoReemplazo == null)  ''  textoReemplazo;
+  slide.getPageElements().forEach(pageElement = {
+    procesarElementoParaReemplazo(pageElement, marcador, r);
+  });
+}
+
+function procesarElementoParaReemplazo(element, marcador, textoReemplazo) {
+  const elementType = element.getPageElementType();
+  if (elementType === SlidesApp.PageElementType.SHAPE) {
+    const shape = element.asShape();
+    if (typeof shape.getText === 'function') {
+      try { shape.getText().replaceAllText(marcador, textoReemplazo); } catch (e) {}
+    }
+  } else if (elementType === SlidesApp.PageElementType.TABLE) {
+    const table = element.asTable();
+    for (let i = 0; i  table.getNumRows(); i++) {
+      for (let j = 0; j  table.getNumColumns(); j++) {
+        const cell = table.getCell(i, j);
+        if (typeof cell.getText === 'function') {
+          cell.getText().replaceAllText(marcador, textoReemplazo);
+        }
+      }
+    }
+  } else if (elementType === SlidesApp.PageElementType.GROUP) {
+    element.asGroup().getChildren().forEach(child = {
+      procesarElementoParaReemplazo(child, marcador, textoReemplazo);
+    });
+  }
+}
+
+function ordenarCarpetasContratos(carpetasIterator, ordenEspecifico) {
+  const mapContratos = new Map();
+  while(carpetasIterator.hasNext()) {
+    const folder = carpetasIterator.next();
+    mapContratos.set(normalizarTexto(folder.getName()), folder);
+  }
+  const carpetasOrdenadas = [];
+  const procesados = new Set();
+  ordenEspecifico.forEach(nombre = {
+    if (mapContratos.has(nombre)) {
+      carpetasOrdenadas.push(mapContratos.get(nombre));
+      procesados.add(nombre);
+    }
+  });
+  const restantes = [];
+  mapContratos.forEach((folder, name) = {
+    if (!procesados.has(name)) {
+      restantes.push(folder);
+    }
+  });
+  restantes.sort((a, b) = a.getName().localeCompare(b.getName()));
+  return carpetasOrdenadas.concat(restantes);
+}
+
+function agruparFotosPorFrente(carpetaContrato) {
+  const todosLosArchivos = carpetaContrato.getFiles();
+  const fotosPorFrente = new Map();
+  const nombresExcluir = [NOMBRE_ARCHIVO_TEXTO_CONTRATO.toLowerCase(), NOMBRE_ARCHIVO_FOTO_CONTRATO.toLowerCase()];
+
+  while (todosLosArchivos.hasNext()) {
+    const archivo = todosLosArchivos.next();
+    const infoArchivo = parsearNombreArchivo(archivo.getName());
+    const esArchivoImagen = archivo.getMimeType() && archivo.getMimeType().startsWith('image');
+    const nombreArchivoSinExtension = archivo.getName().includes('.')  archivo.getName().substring(0, archivo.getName().lastIndexOf('.'))  archivo.getName();
+    const esArchivoDeTituloOTexto = archivo.getName().toLowerCase().endsWith('.gdoc')  nombresExcluir.some(excluir = nombreArchivoSinExtension.toLowerCase() === excluir);
+
+    if (esArchivoImagen && !esArchivoDeTituloOTexto && infoArchivo.frente) {
+      if (!fotosPorFrente.has(infoArchivo.frente)) {
+        fotosPorFrente.set(infoArchivo.frente, []);
+      }
+      fotosPorFrente.get(infoArchivo.frente).push(archivo);
+    }
+  }
+  return fotosPorFrente;
+}
+
+function ordenarFrentes(fotosPorFrenteMap, ordenEspecifico) {
+    const frentesOrdenados = [];
+    const procesados = new Set();
+    ordenEspecifico.forEach(nombre = {
+        if (fotosPorFrenteMap.has(nombre)) {
+            frentesOrdenados.push(nombre);
+            procesados.add(nombre);
+        }
+    });
+    const restantes = [];
+    fotosPorFrenteMap.forEach((_, nombre) = {
+        if (!procesados.has(nombre)) {
+            restantes.push(nombre);
+        }
+    });
+    restantes.sort();
+    return frentesOrdenados.concat(restantes);
+}
+
+function obtenerDatosDeOrdenamiento() {
+  try {
+    const sheet = SpreadsheetApp.openById(ID_SHEET_ORDENAMIENTO).getSheetByName(NOMBRE_HOJA_ORDENAMIENTO);
+    const data = sheet.getDataRange().getValues();
+    const ordenContratos = data[0].filter(String).map(c = normalizarTexto(c));
+    const ordenFrentes = {};
+
+    ordenContratos.forEach((nombreContrato, colIndex) = {
+      const frentes = [];
+      for (let i = 1; i  data.length; i++) {
+        if (data[i] && data[i][colIndex]) {
+          frentes.push(normalizarTexto(data[i][colIndex].toString()));
+        }
+      }
+      ordenFrentes[nombreContrato] = frentes;
+    });
+    return { ordenContratos, ordenFrentes };
+  } catch (e) {
+    Logger.log(ADVERTENCIA No se pudo cargar la hoja de ordenamiento. Error  + e.message);
+    return { ordenContratos [], ordenFrentes {} };
+  }
+}
+
+function parsearNombreArchivo(nombreArchivo) {
+  if (!nombreArchivo) return { fecha null, frente null, actividad null };
+
+  const nombreSinExtension = nombreArchivo.lastIndexOf('.')  0  nombreArchivo.substring(0, nombreArchivo.lastIndexOf('.'))  nombreArchivo;
+  const partes = nombreSinExtension.split('-');
+  
+  if (partes.length  3) {
+    return { fecha null, frente null, actividad nombreSinExtension };
+  }
+  
+  const fechaStr = partes[0];
+  let fechaObj = null;
+   IMPORTANTE Esto crea el objeto Fecha para el ORDENAMIENTO
+  if (fechaStr && fechaStr.length === 8) {
+    const anio = parseInt(fechaStr.substring(4, 8), 10);
+    const mes = parseInt(fechaStr.substring(2, 4), 10) - 1;
+    const dia = parseInt(fechaStr.substring(0, 2), 10);
+    if (!isNaN(anio) && !isNaN(mes) && !isNaN(dia)) {
+      fechaObj = new Date(anio, mes, dia);
+    }
+  }
+
+  const actividad = partes[partes.length - 1];
+  const frenteCrudo = partes.slice(1, partes.length - 1).join('-');
+  const frenteNormalizado = normalizarTexto(frenteCrudo);  ej. 'VarSA'
+
+  return { fecha fechaObj, frente frenteNormalizado, actividad actividad.trim() };
+}
+
+ === INICIO DE LA FUNCIÓN MODIFICADA (v26.8) ===
+ Esta función ahora OMITE LA FECHA en el pie de foto
+ y añade LOGS DE DIAGNÓSTICO
+function formatearPieDeFoto(nombreArchivo, nombreContrato) {
+  if (!nombreArchivo) return '';
+
+   1. Usar la misma lógica de parseo del script para ser consistentes
+  const infoArchivo = parsearNombreArchivo(nombreArchivo);
+   infoArchivo = { fecha Date, frente 'VarSA', actividad 'Rocería' }
+
+  if (!infoArchivo.frente  !infoArchivo.actividad) {
+     Si el parseo falla (ej. nombre no estándar), usar método antiguo
+    let pieDeFoto = nombreArchivo.lastIndexOf('.')  0  nombreArchivo.substring(0, nombreArchivo.lastIndexOf('.'))  nombreArchivo;
+    pieDeFoto = pieDeFoto.replace(^d{8}-, '');  Quitar fecha (como respaldo)
+    pieDeFoto = pieDeFoto.replace(_g, ' ');
+    pieDeFoto = pieDeFoto.replace(s-sg, ' - ');
+    return pieDeFoto.trim();
+  }
+
+  let frenteFormateado = infoArchivo.frente;
+  const contratoNormalizado = normalizarTexto(nombreContrato);
+
+   --- INICIO DEBUG (Revisa los logs en Ejecuciones si falla) ---
+  if (!MAPA_ABREVIATURAS_POR_CONTRATO[contratoNormalizado]) {
+      Logger.log(`ADVERTENCIA No se encontró el contrato ${contratoNormalizado} (desde la carpeta ${nombreContrato}) en MAPA_ABREVIATURAS_POR_CONTRATO.`);
+  } else if (!MAPA_ABREVIATURAS_POR_CONTRATO[contratoNormalizado][infoArchivo.frente]) {
+      Logger.log(`ADVERTENCIA En el contrato ${contratoNormalizado}, no se encontró la abreviatura ${infoArchivo.frente} (del archivo ${nombreArchivo}) en el mapa.`);
+  }
+   --- FIN DEBUG ---
+
+   2. Aplicar el reemplazo
+  if (MAPA_ABREVIATURAS_POR_CONTRATO[contratoNormalizado] && 
+      MAPA_ABREVIATURAS_POR_CONTRATO[contratoNormalizado][infoArchivo.frente]) {
+        
+    frenteFormateado = MAPA_ABREVIATURAS_POR_CONTRATO[contratoNormalizado][infoArchivo.frente];
+  }
+
+   3. Reconstruir el pie de foto SIN LA FECHA
+   El formato final será Variante San Andrés de Cuerquia (VarSA) - Rocería
+  return `${frenteFormateado} - ${infoArchivo.actividad}`;
+}
+ === FIN DE LA FUNCIÓN MODIFICADA ===
+
+function leerContenidoDocDesdeCarpeta(folder, fileName) {
+  try {
+    const files = folder.getFilesByName(fileName);
+    if (files.hasNext()) {
+      const file = files.next();
+      if (file.getMimeType() === MimeType.GOOGLE_DOCS) {
+        return DocumentApp.openById(file.getId()).getBody().getText().trim();
+      }
+    }
+  } catch (e) { Logger.log(`Error al leer ${fileName} ${e.message}`); }
+  return '';
+}
+
+function buscarArchivoImagen(folder, fileNamePartial) {
+  if (!folder  !fileNamePartial) return null;
+  const fL = fileNamePartial.toLowerCase();
+  try {
+    const files = folder.getFiles();
+    while (files.hasNext()) {
+      const file = files.next();
+      if (file.getMimeType() && file.getMimeType().startsWith('image') && file.getName().toLowerCase().startsWith(fL)) {
+        return file;
+      }
+    }
+  } catch (e) { Logger.log(`Error en buscarArchivoImagen para carpeta ${folder.getName()} ${e.message}`); }
+  return null;
+}
+
+function formatearFotoFrente_IntentarPosicionar(slide, imageBlob, targetArea) {
+  if (!slide  !imageBlob  !targetArea) return;
+  try {
+    const img = slide.insertImage(imageBlob);
+    Utilities.sleep(300);
+    const oW = img.getWidth(), oH = img.getHeight();
+    if (oW === 0  oH === 0) { img.remove(); return; }
+    img.setLeft(targetArea.left).setTop(targetArea.top).setWidth(targetArea.width).setHeight(targetArea.height);
+  } catch (e) { Logger.log(`Error en formatearFotoFrente ${e.message}`); }
+}
